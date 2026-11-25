@@ -5,6 +5,7 @@ import {
   calledMethodName,
   isFunction,
   isTSWrapper,
+  isValueWrapper,
   textOf,
   unwrapExpression,
   walk,
@@ -87,9 +88,6 @@ const declaresCallee = (callee: Node, { editor }: ReferenceContext): boolean => 
       : undefined;
   return binding !== undefined && !(source !== undefined && TEST_MODULES.has(source));
 };
-
-const isWrapper = (node: Node): boolean =>
-  node.type === 'ChainExpression' || node.type === 'ParenthesizedExpression' || isTSWrapper(node);
 
 const isTypePosition = (parent: Node): boolean =>
   parent.type.startsWith('TS') && !isTSWrapper(parent);
@@ -232,7 +230,7 @@ function memberRead(reference: Node, { editor }: ReferenceContext) {
   while (parent) {
     if (parent.type === 'MemberExpression' && parent.object === read) {
       depth += 1;
-    } else if (!isWrapper(parent)) {
+    } else if (!isValueWrapper(parent)) {
       break;
     }
     read = parent;
@@ -385,7 +383,7 @@ function readsWhole(value: Node, analysis: Analysis): boolean {
         return isStoryConfig(node, analysis);
 
       default:
-        if (isWrapper(parent)) {
+        if (isValueWrapper(parent)) {
           node = parent;
           continue;
         }
@@ -443,7 +441,7 @@ function isStoryConfig(value: Node, analysis: Analysis): boolean {
       }
 
       default:
-        if (isWrapper(parent)) {
+        if (isValueWrapper(parent)) {
           node = parent;
           continue;
         }
@@ -534,53 +532,83 @@ const CHANGING_FUNCTIONS = new Set(
   )
 );
 
-// Whether the story file changes a binding's value where it can see it: directly or through an
-// alias, but not inside a function the value is passed to.
-export function isVisiblyChanged(binding: Binding, ctx: ReferenceContext): boolean {
-  return changes(binding, ctx, new Set(), false);
+/**
+ * Whether the story file changes a binding's value where it can see it: directly or through an
+ * alias, but not inside a function the value is passed to. Only the references `counts` accepts
+ * can change it.
+ */
+export function isVisiblyChanged(
+  binding: Binding,
+  ctx: ReferenceContext,
+  counts: (reference: Node) => boolean = () => true
+): boolean {
+  return changes(binding, ctx, new Set(), false, counts);
+}
+
+/** Whether a reference changes the value it reads, as `lines` in `lines.push('b')` does. */
+export function isChangedThrough(
+  reference: Node,
+  ctx: ReferenceContext,
+  counts: (reference: Node) => boolean = () => true
+): boolean {
+  return changedThrough(reference, ctx, new Set(), false, counts);
 }
 
 function changes(
   binding: Binding,
   ctx: ReferenceContext,
   visiting: Set<Binding>,
-  alias: boolean
+  alias: boolean,
+  counts: (reference: Node) => boolean
 ): boolean {
   if (visiting.has(binding)) {
     return false;
   }
   visiting.add(binding);
+  if (binding.scope === ctx.editor.scopes.program && ctx.changedElsewhere?.has(binding.name)) {
+    return true;
+  }
+  return binding.references.some((reference) =>
+    changedThrough(reference, ctx, visiting, alias, counts)
+  );
+}
+
+function changedThrough(
+  reference: Node,
+  ctx: ReferenceContext,
+  visiting: Set<Binding>,
+  alias: boolean,
+  counts: (reference: Node) => boolean
+): boolean {
   const { editor } = ctx;
-  return binding.references.some((reference) => {
-    if (reference.type !== 'Identifier') {
-      return false;
-    }
-    const { read, depth, parent } = memberRead(reference, ctx);
-    if (!parent) {
-      return false;
-    }
-    // `alias = other` gives the alias another value and leaves the one it shared alone.
-    if (isWritten(read, parent, ctx)) {
-      return !alias || depth > 0;
-    }
-    if (parent.type === 'CallExpression') {
-      if (parent.callee === read) {
-        const method = calledMethodName(read);
-        // `lines[name]()` may call any method.
-        const unknown = read.type === 'MemberExpression' && read.computed && method === undefined;
-        return depth > 0 && (unknown || CHANGING_METHODS.has(method ?? ''));
-      }
-      return parent.arguments[0] === read && CHANGING_FUNCTIONS.has(textOf(parent.callee));
-    }
-    // `const alias = lines`: a change through `alias` changes `lines`.
-    if (
-      parent.type === 'VariableDeclarator' &&
-      parent.init === read &&
-      parent.id.type === 'Identifier'
-    ) {
-      const aliasBinding = editor.scopes.bindingOf(parent.id);
-      return aliasBinding !== undefined && changes(aliasBinding, ctx, visiting, true);
-    }
+  if (reference.type !== 'Identifier' || !counts(reference)) {
     return false;
-  });
+  }
+  const { read, depth, parent } = memberRead(reference, ctx);
+  if (!parent) {
+    return false;
+  }
+  // `alias = other` gives the alias another value and leaves the one it shared alone.
+  if (isWritten(read, parent, ctx)) {
+    return !alias || depth > 0;
+  }
+  if (parent.type === 'CallExpression') {
+    if (parent.callee === read) {
+      const method = calledMethodName(read);
+      // `lines[name]()` may call any method.
+      const unknown = read.type === 'MemberExpression' && read.computed && method === undefined;
+      return depth > 0 && (unknown || CHANGING_METHODS.has(method ?? ''));
+    }
+    return parent.arguments[0] === read && CHANGING_FUNCTIONS.has(textOf(parent.callee));
+  }
+  // `const alias = lines`: a change through `alias` changes `lines`.
+  if (
+    parent.type === 'VariableDeclarator' &&
+    parent.init === read &&
+    parent.id.type === 'Identifier'
+  ) {
+    const aliasBinding = editor.scopes.bindingOf(parent.id);
+    return aliasBinding !== undefined && changes(aliasBinding, ctx, visiting, true, counts);
+  }
+  return false;
 }
