@@ -455,6 +455,20 @@ describe('NPM Proxy', () => {
       });
     });
 
+    describe('when the lookup is given an abort signal', () => {
+      beforeEach(() => {
+        mockedExecuteCommand.mockResolvedValue({ stdout: '{"storybook":"^10.5.4"}' } as any);
+      });
+
+      it('passes it to the npm process', async () => {
+        const { signal } = new AbortController();
+        await npmProxy.getPublishedPeerDependencies('@storybook/react-native', '11.0.0-next.0', {
+          signal,
+        });
+        expect(mockedExecuteCommand).toHaveBeenCalledWith(expect.objectContaining({ signal }));
+      });
+    });
+
     describe('when npm 12 wraps the peer dependencies in an array', () => {
       beforeEach(() => {
         mockedExecuteCommand.mockResolvedValue({

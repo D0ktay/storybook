@@ -341,9 +341,11 @@ export class NPMProxy extends JsPackageManager {
   }
 
   protected async runGetPeerDependencies(
-    packageSpec: string
+    packageSpec: string,
+    signal?: AbortSignal
   ): Promise<Record<string, string> | undefined> {
     const result = await executeCommand({
+      ...(signal && { signal }),
       command: 'npm',
       args: ['info', packageSpec, 'peerDependencies', '--json'],
       cwd: this.cwd,

@@ -384,14 +384,16 @@ export class Yarn2Proxy extends JsPackageManager {
   }
 
   protected async runGetPeerDependencies(
-    packageSpec: string
+    packageSpec: string,
+    signal?: AbortSignal
   ): Promise<Record<string, string> | undefined> {
-    const result = await this.runInternalCommand(
-      'npm',
-      ['info', packageSpec, '--fields', 'peerDependencies', '--json'],
-      undefined,
-      'pipe'
-    );
+    const result = await executeCommand({
+      command: 'yarn',
+      args: ['npm', 'info', packageSpec, '--fields', 'peerDependencies', '--json'],
+      cwd: this.cwd,
+      stdio: 'pipe',
+      ...(signal && { signal }),
+    });
     const output = typeof result.stdout === 'string' ? result.stdout : '';
     // `peerDependencies` is missing when the version has none.
     return JSON.parse(output).peerDependencies;

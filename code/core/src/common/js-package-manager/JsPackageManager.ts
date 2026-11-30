@@ -787,15 +787,17 @@ export abstract class JsPackageManager {
    *
    * @param packageName Name of the package
    * @param version Exact version to read
+   * @param options.signal Aborts the lookup and stops the package manager process
    * @returns The peer dependencies, an empty object if there are none, or `null` if the lookup
    *   failed
    */
   public async getPublishedPeerDependencies(
     packageName: string,
-    version: string
+    version: string,
+    { signal }: { signal?: AbortSignal } = {}
   ): Promise<Record<string, string> | null> {
     try {
-      return (await this.runGetPeerDependencies(`${packageName}@${version}`)) ?? {};
+      return (await this.runGetPeerDependencies(`${packageName}@${version}`, signal)) ?? {};
     } catch (e) {
       logger.debug(`Failed to fetch the peer dependencies of ${packageName}@${version}: ${e}`);
       return null;
@@ -917,7 +919,8 @@ export abstract class JsPackageManager {
    * @param packageSpec Package name and exact version, e.g. `storybook@11.0.0`
    */
   protected abstract runGetPeerDependencies(
-    packageSpec: string
+    packageSpec: string,
+    signal?: AbortSignal
   ): Promise<Record<string, string> | undefined>;
 
   public abstract getRegistryURL(): Promise<string | undefined>;

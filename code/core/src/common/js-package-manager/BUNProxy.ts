@@ -401,9 +401,11 @@ export class BUNProxy extends JsPackageManager {
   }
 
   protected async runGetPeerDependencies(
-    packageSpec: string
+    packageSpec: string,
+    signal?: AbortSignal
   ): Promise<Record<string, string> | undefined> {
     const result = await executeCommand({
+      ...(signal && { signal }),
       command: 'npm',
       cwd: this.cwd,
       args: ['info', packageSpec, 'peerDependencies', '--json'],

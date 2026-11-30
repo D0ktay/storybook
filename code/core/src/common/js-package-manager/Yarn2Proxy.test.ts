@@ -198,6 +198,22 @@ describe('Yarn 2 Proxy', () => {
       });
     });
 
+    describe('when the lookup is given an abort signal', () => {
+      beforeEach(() => {
+        mockedExecuteCommand.mockResolvedValue({
+          stdout: '{"name":"@storybook/react-native","peerDependencies":{"storybook":"^10.5.4"}}',
+        } as any);
+      });
+
+      it('passes it to the yarn process', async () => {
+        const { signal } = new AbortController();
+        await yarn2Proxy.getPublishedPeerDependencies('@storybook/react-native', '11.0.0-next.0', {
+          signal,
+        });
+        expect(mockedExecuteCommand).toHaveBeenCalledWith(expect.objectContaining({ signal }));
+      });
+    });
+
     describe('when the version has no peer dependencies', () => {
       beforeEach(() => {
         mockedExecuteCommand.mockResolvedValue({

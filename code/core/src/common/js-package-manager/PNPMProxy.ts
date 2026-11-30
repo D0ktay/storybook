@@ -652,9 +652,11 @@ export class PNPMProxy extends JsPackageManager {
   }
 
   protected async runGetPeerDependencies(
-    packageSpec: string
+    packageSpec: string,
+    signal?: AbortSignal
   ): Promise<Record<string, string> | undefined> {
     const result = await executeCommand({
+      ...(signal && { signal }),
       command: 'pnpm',
       args: ['info', packageSpec, 'peerDependencies', '--json'],
       cwd: this.cwd,

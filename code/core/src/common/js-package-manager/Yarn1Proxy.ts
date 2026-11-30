@@ -204,9 +204,11 @@ export class Yarn1Proxy extends JsPackageManager {
   }
 
   protected async runGetPeerDependencies(
-    packageSpec: string
+    packageSpec: string,
+    signal?: AbortSignal
   ): Promise<Record<string, string> | undefined> {
     const result = await executeCommand({
+      ...(signal && { signal }),
       command: 'yarn',
       args: ['info', packageSpec, 'peerDependencies', '--json'],
       cwd: this.cwd,

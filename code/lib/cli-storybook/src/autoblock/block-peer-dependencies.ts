@@ -1,13 +1,16 @@
 import {
   type JsPackageManager,
   builderPackages,
+  builderRegistry,
   frameworkPackages,
+  frameworkToBuilder,
+  frameworkToRenderer,
+  isPkgPrNewVersionSpecifier,
   rendererPackages,
+  rendererRegistry,
+  resolveStorybookVersionSpecifier,
   versions,
 } from 'storybook/internal/common';
-import { logger } from 'storybook/internal/node-logger';
-
-import semver from 'semver';
 
 import {
   type UnmetPeerDependency,
@@ -15,27 +18,52 @@ import {
   findUnmetPeerDependencies,
   getUnmetPeerDependenciesSummary,
 } from '../doctor/getUnmetPeerDependencies.ts';
-import { conditionalVersionsMap, minimalVersionsMap } from './block-dependencies-versions.ts';
 import { createBlocker } from './types.ts';
 
-/** A slower registry lookup doesn't block */
+/** Registry lookup timeout */
 const LOOKUP_TIMEOUT_MS = 15_000;
 
-const isCheckedPackage = (name: string) =>
-  Object.hasOwn(versions, name) &&
-  (Object.hasOwn(frameworkPackages, name) ||
-    Object.hasOwn(rendererPackages, name) ||
-    Object.hasOwn(builderPackages, name));
+const isCorePackage = (name: string | undefined): name is keyof typeof versions =>
+  !!name && Object.hasOwn(versions, name);
 
-/** The minimum the `dependenciesVersions` blocker enforces, if any */
-const getEnforcedMinimum = (name: string): string | undefined => {
-  if (Object.hasOwn(minimalVersionsMap, name)) {
-    return minimalVersionsMap[name as keyof typeof minimalVersionsMap];
+type CheckedPackage = {
+  name: keyof typeof versions;
+  /** The framework that brings it in, when the project doesn't declare it */
+  framework?: string;
+};
+
+/** Declared core frameworks, renderers and builders, plus each framework's renderer and builder */
+const getCheckedPackages = (projectDependencies: Record<string, string>) => {
+  const packages = new Map<string, CheckedPackage>();
+  for (const name of Object.keys(projectDependencies)) {
+    if (!isCorePackage(name)) {
+      continue;
+    }
+    const isFramework = Object.hasOwn(frameworkPackages, name);
+    if (
+      isFramework ||
+      Object.hasOwn(rendererPackages, name) ||
+      Object.hasOwn(builderPackages, name)
+    ) {
+      packages.set(name, { name });
+    }
+    if (isFramework) {
+      const framework = frameworkPackages[name];
+      const renderer = rendererRegistry[frameworkToRenderer[framework]]?.packageName;
+      const builder = builderRegistry[frameworkToBuilder[framework]]?.packageName;
+      for (const dependency of [renderer, builder]) {
+        // A renderer that is itself a framework (e.g. `@storybook/angular`) isn't a dependency
+        if (
+          isCorePackage(dependency) &&
+          !Object.hasOwn(frameworkPackages, dependency) &&
+          !packages.has(dependency)
+        ) {
+          packages.set(dependency, { name: dependency, framework: name });
+        }
+      }
+    }
   }
-  if (Object.hasOwn(conditionalVersionsMap, name)) {
-    return conditionalVersionsMap[name as keyof typeof conditionalVersionsMap].minimumVersion;
-  }
-  return undefined;
+  return [...packages.values()];
 };
 
 /** Peer ranges per `name@version`, shared by the projects of a monorepo. `null` on failure. */
@@ -49,16 +77,12 @@ const getPublishedPeerDependencies = (
   const key = `${packageName}@${version}`;
   let lookup = publishedPeerDependencies.get(key);
   if (!lookup) {
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    const signal = AbortSignal.timeout(LOOKUP_TIMEOUT_MS);
     lookup = Promise.race([
-      packageManager.getPublishedPeerDependencies(packageName, version),
-      new Promise<null>((resolve) => {
-        timer = setTimeout(() => {
-          logger.debug(`Timed out fetching the peer dependencies of ${key}`);
-          resolve(null);
-        }, LOOKUP_TIMEOUT_MS);
-      }),
-    ]).finally(() => clearTimeout(timer));
+      packageManager.getPublishedPeerDependencies(packageName, version, { signal }),
+      // The signal stops the process, but a wrapper (e.g. `npm.cmd`) can keep the pipe open
+      new Promise<null>((resolve) => signal.addEventListener('abort', () => resolve(null))),
+    ]);
     publishedPeerDependencies.set(key, lookup);
   }
   return lookup;
@@ -76,12 +100,16 @@ export const blocker = createBlocker({
   async check({ packageManager }) {
     try {
       const projectDependencies = packageManager.getAllDependencies();
+      // A pkg.pr.new build isn't on the registry, so its ranges can't be read
+      const target = resolveStorybookVersionSpecifier() ?? projectDependencies.storybook;
+      if (isPkgPrNewVersionSpecifier(target)) {
+        return false;
+      }
 
       const unmet = await Promise.all(
-        Object.keys(projectDependencies)
-          .filter(isCheckedPackage)
-          .map(async (packageName): Promise<UnmetPeerDependency[]> => {
-            const targetVersion = versions[packageName as keyof typeof versions];
+        getCheckedPackages(projectDependencies).map(
+          async ({ name: packageName, framework }): Promise<UnmetPeerDependency[]> => {
+            const targetVersion = versions[packageName];
             const peerDependencies = await getPublishedPeerDependencies(
               packageManager,
               packageName,
@@ -91,7 +119,9 @@ export const blocker = createBlocker({
               return [];
             }
             // The old version's location, so peers resolve where the new one will be installed
-            const found = await findStorybookPackage(packageManager, packageName);
+            const found =
+              (await findStorybookPackage(packageManager, packageName)) ??
+              (framework ? await findStorybookPackage(packageManager, framework) : null);
 
             return findUnmetPeerDependencies({
               packageManager,
@@ -101,21 +131,13 @@ export const blocker = createBlocker({
               cwd: found?.cwd,
               skipPeer: (peerName) => !Object.hasOwn(projectDependencies, peerName),
             });
-          })
+          }
+        )
       );
 
+      // A peer shared by a framework and its renderer (e.g. `vite`) is reported once
       const seen = new Set<string>();
       const reported = unmet.flat().filter(({ peerName, peerRange, installedVersion }) => {
-        // Left to `dependenciesVersions` when its minimum alone is enough for this peer
-        const minimum = getEnforcedMinimum(peerName);
-        if (
-          minimum &&
-          semver.lt(installedVersion, minimum) &&
-          semver.satisfies(minimum, peerRange)
-        ) {
-          return false;
-        }
-        // A peer shared by a framework and its renderer (e.g. `vite`) is reported once
         const key = `${peerName}@${peerRange}@${installedVersion}`;
         if (seen.has(key)) {
           return false;
@@ -125,8 +147,7 @@ export const blocker = createBlocker({
       });
 
       return reported.length > 0 && reported;
-    } catch (error) {
-      logger.debug(`Could not check the peer dependencies to upgrade to: ${String(error)}`);
+    } catch {
       return false;
     }
   },
