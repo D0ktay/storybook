@@ -1,0 +1,165 @@
+import type { JsPackageManager } from 'storybook/internal/common';
+import { getBundledVersion, isCorePackage } from 'storybook/internal/common';
+import { logger } from 'storybook/internal/node-logger';
+
+import { dirname } from 'pathe';
+import picocolors from 'picocolors';
+import semver from 'semver';
+
+export type UnmetPeerDependency = {
+  /** The Storybook package declaring the peer, e.g. `@storybook/sveltekit` */
+  packageName: string;
+  packageVersion: string;
+  /** The peer, e.g. `@sveltejs/kit` */
+  peerName: string;
+  peerRange: string;
+  installedVersion: string;
+};
+
+/**
+ * A version satisfies a range as-is or as `X.Y.Z` without its prerelease tag. `0.0.0-*` builds
+ * (React experimental) and versions that don't parse are not reported.
+ */
+const satisfiesPeerRange = (installedVersion: string, peerRange: string) => {
+  const version = semver.parse(installedVersion);
+  if (!version || (version.major === 0 && version.minor === 0 && version.patch === 0)) {
+    return true;
+  }
+  return (
+    semver.satisfies(version, peerRange) ||
+    semver.satisfies(`${version.major}.${version.minor}.${version.patch}`, peerRange)
+  );
+};
+
+const readPackageJson = async (packageManager: JsPackageManager, name: string, cwd?: string) => {
+  try {
+    return await packageManager.getModulePackageJSON(name, cwd);
+  } catch (error) {
+    logger.debug(`Could not read the package.json of ${name}: ${String(error)}`);
+    return null;
+  }
+};
+
+/**
+ * Compares one Storybook package's peers with their installed versions, resolved from `cwd`. Skips
+ * Storybook peers, non-semver ranges, peers that aren't installed, and peers matching `skipPeer`.
+ */
+export const findUnmetPeerDependencies = async ({
+  packageManager,
+  packageName,
+  packageVersion,
+  peerDependencies,
+  cwd,
+  skipPeer = () => false,
+}: {
+  packageManager: JsPackageManager;
+  packageName: string;
+  packageVersion: string;
+  peerDependencies: Record<string, string>;
+  cwd?: string;
+  skipPeer?: (peerName: string) => boolean;
+}): Promise<UnmetPeerDependency[]> => {
+  const unmet = await Promise.all(
+    Object.entries(peerDependencies).map(async ([peerName, peerRange]) => {
+      if (
+        isCorePackage(peerName) ||
+        !peerRange ||
+        !semver.validRange(peerRange) ||
+        skipPeer(peerName)
+      ) {
+        return null;
+      }
+
+      const peerPackageJson = await readPackageJson(packageManager, peerName, cwd);
+      // Vite+ reports the version it bundles, not its own
+      const installedVersion =
+        getBundledVersion(peerPackageJson, peerName) ?? peerPackageJson?.version;
+
+      if (!installedVersion || satisfiesPeerRange(installedVersion, peerRange)) {
+        return null;
+      }
+
+      return { packageName, packageVersion, peerName, peerRange, installedVersion };
+    })
+  );
+
+  return unmet.filter((entry) => entry !== null);
+};
+
+/**
+ * Finds a package from each package.json directory of the project, nearest first (e.g. a workspace
+ * child declaring the framework). Its peers then resolve from the same directory.
+ */
+const findStorybookPackage = async (packageManager: JsPackageManager, name: string) => {
+  const paths = packageManager.packageJsonPaths ?? [];
+  const directories =
+    paths.length > 0 ? [...new Set(paths.map((path) => dirname(path)))] : [undefined];
+  for (const cwd of directories) {
+    const packageJson = await readPackageJson(packageManager, name, cwd);
+    if (packageJson) {
+      return { packageJson, cwd };
+    }
+  }
+  return null;
+};
+
+/**
+ * Checks the non-Storybook peers of the Storybook packages the project depends on, e.g.
+ * `@storybook/sveltekit` requiring `@sveltejs/kit@^3`.
+ *
+ * Missing peers are left to the package manager. Optional peers are only checked when the project
+ * declares them. Under Yarn PnP there is no `node_modules`, so nothing is reported.
+ */
+export const getUnmetPeerDependencies = async (
+  packageManager: JsPackageManager
+): Promise<UnmetPeerDependency[]> => {
+  const projectDependencies = packageManager.getAllDependencies();
+
+  const results = await Promise.all(
+    Object.keys(projectDependencies)
+      .filter(isCorePackage)
+      .map(async (packageName): Promise<UnmetPeerDependency[]> => {
+        const found = await findStorybookPackage(packageManager, packageName);
+        const packageJson = found?.packageJson;
+        if (!found || !packageJson?.version || !packageJson.peerDependencies) {
+          return [];
+        }
+        const peerDependenciesMeta = packageJson.peerDependenciesMeta ?? {};
+
+        return findUnmetPeerDependencies({
+          packageManager,
+          packageName,
+          packageVersion: packageJson.version,
+          peerDependencies: packageJson.peerDependencies as Record<string, string>,
+          cwd: found.cwd,
+          skipPeer: (peerName) =>
+            !!peerDependenciesMeta[peerName]?.optional &&
+            !Object.hasOwn(projectDependencies, peerName),
+        });
+      })
+  );
+
+  return results.flat();
+};
+
+export const getUnmetPeerDependenciesSummary = (
+  unmet: UnmetPeerDependency[],
+  instruction = 'Install a version in the required range.'
+) => {
+  if (unmet.length === 0) {
+    return '';
+  }
+
+  const lines = unmet.map(
+    ({ packageName, packageVersion, peerName, peerRange, installedVersion }) =>
+      `- ${picocolors.bold(`${packageName}@${packageVersion}`)} requires ${picocolors.bold(
+        `${peerName}@${peerRange}`
+      )}, but ${picocolors.bold(installedVersion)} is installed`
+  );
+
+  return [
+    'The installed versions of these peer dependencies are outside the range Storybook supports:\n',
+    ...lines,
+    `\n${instruction}`,
+  ].join('\n');
+};

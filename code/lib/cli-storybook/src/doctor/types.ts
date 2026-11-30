@@ -26,6 +26,7 @@ export interface ProjectDoctorData {
 export enum DiagnosticType {
   MISSING_STORYBOOK_DEPENDENCY = 'missing_storybook_dependency',
   INCOMPATIBLE_PACKAGES = 'incompatible_packages',
+  UNMET_PEER_DEPENDENCIES = 'unmet_peer_dependencies',
   STORYBOOK_OVERRIDES = 'storybook_overrides',
   MISMATCHING_VERSIONS = 'mismatching_versions',
   DUPLICATED_DEPENDENCIES = 'duplicated_dependencies',
