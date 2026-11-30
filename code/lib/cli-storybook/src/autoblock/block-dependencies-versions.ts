@@ -3,7 +3,7 @@ import { dedent } from 'ts-dedent';
 import { createBlocker } from './types.ts';
 import { findOutdatedPackage } from './utils.ts';
 
-const minimalVersionsMap = {
+export const minimalVersionsMap = {
   '@angular/core': '21.0.0',
   next: '15.0.0',
   preact: '10.9.0',
@@ -14,7 +14,7 @@ const minimalVersionsMap = {
   vite: '6.3.0',
 } as const;
 
-const conditionalVersionsMap = {
+export const conditionalVersionsMap = {
   vitest: { gatedBy: '@storybook/addon-vitest', minimumVersion: '4.0.0' },
   '@sveltejs/kit': { gatedBy: '@storybook/sveltekit', minimumVersion: '3.0.0' },
 } as const;

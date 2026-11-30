@@ -90,7 +90,7 @@ export const findUnmetPeerDependencies = async ({
  * Finds a package from each package.json directory of the project, nearest first (e.g. a workspace
  * child declaring the framework). Its peers then resolve from the same directory.
  */
-const findStorybookPackage = async (packageManager: JsPackageManager, name: string) => {
+export const findStorybookPackage = async (packageManager: JsPackageManager, name: string) => {
   const paths = packageManager.packageJsonPaths ?? [];
   const directories =
     paths.length > 0 ? [...new Set(paths.map((path) => dirname(path)))] : [undefined];
